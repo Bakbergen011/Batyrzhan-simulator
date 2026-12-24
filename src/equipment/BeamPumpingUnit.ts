@@ -17,6 +17,9 @@ export class BeamPumpingUnit {
   private motorFinsMat: THREE.MeshStandardMaterial;
   private motorBadgeMesh: THREE.Mesh;
   private beltMat: THREE.MeshStandardMaterial;
+  private beltPath: THREE.CurvePath<THREE.Vector3>;
+  private beltMarkers: THREE.InstancedMesh;
+  private beltMarkerPose = new THREE.Object3D();
 
   constructor(textures: ProceduralTextures) {
     const k = PUMPJACK_KINEMATICS;
@@ -314,7 +317,8 @@ export class BeamPumpingUnit {
     // 8. Gearbox Input Sheave & V-Belt Transmission
     this.gearboxSheaveGroup.position.set(-0.62, 1.48, gbPos.z - 0.58);
     this.group.add(this.gearboxSheaveGroup);
-    const sheaveRim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.14, 24), darkSteelMat);
+    const sheaveRadius = k.gearboxInputSheaveRadiusM;
+    const sheaveRim = new THREE.Mesh(new THREE.CylinderGeometry(sheaveRadius, sheaveRadius, 0.14, 24), darkSteelMat);
     sheaveRim.rotation.z = Math.PI / 2;
     sheaveRim.castShadow = true;
     this.gearboxSheaveGroup.add(sheaveRim);
@@ -338,6 +342,20 @@ export class BeamPumpingUnit {
     stator.rotation.z = Math.PI / 2;
     stator.castShadow = true;
     motorGroup.add(stator);
+    for (const end of [-1, 1]) {
+      const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.065, 20), machinedSteelMat);
+      flange.rotation.z = Math.PI / 2;
+      flange.position.x = end * 0.344;
+      motorGroup.add(flange);
+      for (const side of [-1, 1]) {
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.075, 0.20), this.motorBodyMat);
+        foot.position.set(end * 0.27, -0.24, side * 0.232);
+        motorGroup.add(foot);
+        const nut = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.035, 6), machinedSteelMat);
+        nut.position.set(end * 0.28, -0.194, side * 0.27);
+        motorGroup.add(nut);
+      }
+    }
 
     // Cooling fins around stator
     for (let i = 0; i < 14; i++) {
@@ -353,16 +371,51 @@ export class BeamPumpingUnit {
     fanCowl.rotation.z = Math.PI / 2;
     fanCowl.position.set(0.42, 0, 0);
     motorGroup.add(fanCowl);
+    const grille = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.245, 0.014, 20), darkSteelMat);
+    grille.rotation.z = Math.PI / 2;
+    grille.position.set(0.55, 0, 0);
+    motorGroup.add(grille);
+    const rings = new THREE.TorusGeometry(1, 0.055, 6, 20);
+    const grilleRings = new THREE.InstancedMesh(rings, machinedSteelMat, 5);
+    const dummy = new THREE.Object3D();
+    dummy.position.set(0.56, 0, 0);
+    dummy.rotation.y = Math.PI / 2;
+    for (let i = 0; i < grilleRings.count; i++) {
+      dummy.scale.setScalar(0.05 + i * 0.044);
+      dummy.updateMatrix();
+      grilleRings.setMatrixAt(i, dummy.matrix);
+    }
+    motorGroup.add(grilleRings);
 
     // Terminal junction box + cable gland on top of motor
     const termBox = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.22), darkSteelMat);
     termBox.position.set(0.05, 0.34, 0.08);
     motorGroup.add(termBox);
+    const gland = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.085, 10), machinedSteelMat);
+    gland.position.set(0.19, 0.32, 0.08);
+    gland.rotation.z = Math.PI / 2;
+    motorGroup.add(gland);
 
     const badgeMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.8 });
     this.motorBadgeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.02), badgeMat);
     this.motorBadgeMesh.position.set(0, 0.14, 0.3);
     motorGroup.add(this.motorBadgeMesh);
+    const nameplate = document.createElement('canvas');
+    nameplate.width = 256;
+    nameplate.height = 96;
+    const label = nameplate.getContext('2d')!;
+    label.fillStyle = '#b8c6c9';
+    label.fillRect(0, 0, 256, 96);
+    label.fillStyle = '#152831';
+    label.font = 'bold 32px monospace';
+    label.fillText('M1 · 3~', 12, 36);
+    label.font = 'bold 22px monospace';
+    label.fillText('380 V · 50 Hz', 12, 72);
+    const nameplateMap = new THREE.CanvasTexture(nameplate);
+    nameplateMap.colorSpace = THREE.SRGBColorSpace;
+    const nameplateFace = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 0.10), new THREE.MeshBasicMaterial({ map: nameplateMap }));
+    nameplateFace.position.set(0, 0.14, 0.312);
+    motorGroup.add(nameplateFace);
 
     // Motor Drive Shaft & Pulley (-X side aligned with gearbox sheave)
     this.motorShaftGroup.position.set(-0.62, motorPos.y, motorPos.z);
@@ -371,7 +424,8 @@ export class BeamPumpingUnit {
     mShaft.rotation.z = Math.PI / 2;
     mShaft.position.x = 0.18;
     this.motorShaftGroup.add(mShaft);
-    const mPulley = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.12, 16), machinedSteelMat);
+    const pulleyRadius = sheaveRadius / k.motorToGearboxPulleyRatio;
+    const mPulley = new THREE.Mesh(new THREE.CylinderGeometry(pulleyRadius, pulleyRadius, 0.12, 16), machinedSteelMat);
     mPulley.rotation.z = Math.PI / 2;
     this.motorShaftGroup.add(mPulley);
     // Marker on pulley so rotation is clearly visible
@@ -381,21 +435,29 @@ export class BeamPumpingUnit {
     // V-Belts spanning motor pulley <-> gearbox sheave
     const pMotor = new THREE.Vector3(-0.62, motorPos.y, motorPos.z);
     const pGear = new THREE.Vector3(-0.62, 1.48, gbPos.z - 0.58);
-    const beltSpan = pMotor.distanceTo(pGear);
-    const beltMid = new THREE.Vector3().addVectors(pMotor, pGear).multiplyScalar(0.5);
-    const beltDir = new THREE.Vector3().subVectors(pGear, pMotor).normalize();
-    for (const offset of [-0.14, 0.18]) {
-      const belt = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.025, beltSpan + 0.1), this.beltMat);
-      belt.position.copy(beltMid);
-      belt.position.y += offset;
-      belt.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), beltDir);
+    this.beltPath = this.getBeltPath(pMotor, pGear, pulleyRadius, sheaveRadius);
+    for (const offset of [-0.029, 0.029]) {
+      const belt = new THREE.Mesh(new THREE.TubeGeometry(this.beltPath, 48, 0.021, 5, true), this.beltMat);
+      belt.position.x = offset;
       this.group.add(belt);
     }
+    this.beltMarkers = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.012, 0.037, 0.048),
+      new THREE.MeshStandardMaterial({ color: 0x62625a, roughness: 0.9 }), 8
+    );
+    this.beltMarkers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.beltMarkers.boundingSphere = new THREE.Sphere(pGear.clone(), 2.2);
+    this.group.add(this.beltMarkers);
 
     // Semi-open industrial safety belt guard (so user can still see pulleys & belts spinning!)
-    const guardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 1.95), hazardMat);
-    guardFrame.position.set(-0.76, 1.28, -3.15);
-    this.group.add(guardFrame);
+    for (const side of [-1, 1]) {
+      const guardRail = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.052, 1.95), hazardMat);
+      guardRail.position.set(-0.76, 1.37 + side * 0.51, -3.15);
+      this.group.add(guardRail);
+      const guardPost = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.06, 0.05), hazardMat);
+      guardPost.position.set(-0.76, 1.37, -3.15 + side * 0.95);
+      this.group.add(guardPost);
+    }
 
     // Safety perimeter bollards around crank sweep zone
     const bollardGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.05, 10);
@@ -410,6 +472,33 @@ export class BeamPumpingUnit {
       bol.castShadow = true;
       this.group.add(bol);
     }
+  }
+
+  private getBeltPath(motor: THREE.Vector3, gear: THREE.Vector3, rMotor: number, rGear: number): THREE.CurvePath<THREE.Vector3> {
+    const direction = gear.clone().sub(motor);
+    const offset = (rMotor - rGear) / direction.length();
+    direction.normalize();
+    const normal = new THREE.Vector3(0, -direction.z, direction.y).multiplyScalar(Math.sqrt(1 - offset * offset));
+    const a = direction.clone().multiplyScalar(offset).add(normal);
+    const b = direction.clone().multiplyScalar(offset).sub(normal);
+    const path = new THREE.CurvePath<THREE.Vector3>();
+    const point = (center: THREE.Vector3, radius: number, vec: THREE.Vector3) => center.clone().addScaledVector(vec, radius);
+    const arc = (center: THREE.Vector3, radius: number, first: THREE.Vector3, last: THREE.Vector3, exterior: number) => {
+      const from = Math.atan2(first.z, first.y);
+      let sweep = (Math.atan2(last.z, last.y) - from + Math.PI * 2) % (Math.PI * 2);
+      const middle = from + sweep / 2;
+      if ((Math.cos(middle) * direction.y + Math.sin(middle) * direction.z) * exterior < 0) sweep -= Math.PI * 2;
+      const samples = Array.from({ length: 15 }, (_, index) => {
+        const angle = from + sweep * index / 14;
+        return point(center, radius, new THREE.Vector3(0, Math.cos(angle), Math.sin(angle)));
+      });
+      for (let i = 1; i < samples.length; i++) path.add(new THREE.LineCurve3(samples[i - 1], samples[i]));
+    };
+    path.add(new THREE.LineCurve3(point(motor, rMotor, a), point(gear, rGear, a)));
+    arc(gear, rGear, a, b, 1);
+    path.add(new THREE.LineCurve3(point(gear, rGear, b), point(motor, rMotor, b)));
+    arc(motor, rMotor, b, a, -1);
+    return path;
   }
 
   setModernizationMode(mode: ModernizationMode): void {
@@ -432,6 +521,17 @@ export class BeamPumpingUnit {
     // Rotate pulleys & crank synchronously
     this.motorShaftGroup.rotation.x = ms.motorShaftAngleRad;
     this.gearboxSheaveGroup.rotation.x = ms.gearboxInputAngleRad;
+    const length = this.beltPath.getLength();
+    for (let i = 0; i < this.beltMarkers.count; i++) {
+      const phase = (ms.beltTravelM / length + i / this.beltMarkers.count) % 1;
+      this.beltMarkerPose.position.copy(this.beltPath.getPoint(phase));
+      this.beltMarkerPose.position.x -= 0.05;
+      const tangent = this.beltPath.getTangent(phase);
+      this.beltMarkerPose.rotation.x = Math.atan2(-tangent.y, tangent.z);
+      this.beltMarkerPose.updateMatrix();
+      this.beltMarkers.setMatrixAt(i, this.beltMarkerPose.matrix);
+    }
+    this.beltMarkers.instanceMatrix.needsUpdate = true;
     this.crankGroup.rotation.x = -ms.crankAngleRad;
 
     // Walking beam pitch

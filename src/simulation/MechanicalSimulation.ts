@@ -11,6 +11,7 @@ import { PUMPJACK_KINEMATICS } from '../config/equipmentConfig';
 export class MechanicalSimulation {
   private state: MechanicalState = {
     motorShaftAngleRad: 0,
+    beltTravelM: 0,
     gearboxInputAngleRad: 0,
     crankAngleRad: 0.0,
     walkingBeamAngleRad: 0,
@@ -48,6 +49,7 @@ export class MechanicalSimulation {
     const crankOmega = (motorOmega / totalRatio) * this.state.beltSlipFactor;
 
     this.state.motorShaftAngleRad = (this.state.motorShaftAngleRad + motorOmega * dt) % (Math.PI * 2);
+    this.state.beltTravelM += gearboxInputOmega * k.gearboxInputSheaveRadiusM * dt;
     this.state.gearboxInputAngleRad =
       (this.state.gearboxInputAngleRad + gearboxInputOmega * dt) % (Math.PI * 2);
     this.state.crankAngleRad = (this.state.crankAngleRad + crankOmega * dt) % (Math.PI * 2);

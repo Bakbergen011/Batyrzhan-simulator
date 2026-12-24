@@ -1,6 +1,7 @@
 import { Language } from '../core/Types';
 import { kk } from './kk';
 import { ru } from './ru';
+import { powerText } from './power';
 
 export class Localization {
   private lang: Language = 'kk';
@@ -22,6 +23,9 @@ export class Localization {
   }
 
   t(key: string): string {
+    if (key.startsWith('power.')) {
+      return powerText[key.slice('power.'.length)]?.[this.lang === 'kk' ? 0 : 1] ?? key;
+    }
     const dict = this.lang === 'kk' ? kk : ru;
     return dict[key] ?? kk[key] ?? key;
   }

@@ -13,15 +13,17 @@ The codebase separates 3D rendering, physics/electrical simulation, safety/fault
   - `Textures.ts`: Procedural `CanvasTexture` generator (desert steppe, crushed gravel, concrete, painted weathered steel, brushed metal, hazard stripes, Kazakh/Russian safety boards, galvanized cabinet mounting plate).
   - `Lighting.ts`: Steppe sky dome gradient, hemisphere fill, and shadow-mapped directional sunlight.
 - `src/environment/`
-  - `OilfieldEnvironment.ts`: Terrain, well pad, 10/0.4 kV substation, overhead 3-phase catenary lines & bushing drops, cable conduits, heated flowline & trace box, copper grounding bus, workbench, service pickup truck, `InstancedMesh` desert scrub, and distant pumpjacks/storage tanks.
+  - `OilfieldEnvironment.ts` contains the terrain, well pad, heated flowline, protective grounding demonstrator, workbench, service pickup, and distant scenery.
 - `src/equipment/`
   - `BeamPumpingUnit.ts`: Multi-part mechanical beam pump synced to `MechanicalSimulation`.
-  - `ElectricalCabinet.ts`: Interactive cabinet with raycast-pickable internal/front components, animated door/breaker/LOTO padlock, and live CanvasTexture meters + VFD screen.
+  - `PowerYard.ts` builds the overhead line, Q0, РЛНД, switchable earth, cable routes, and three КТП bays. It animates blades and doors from network state and provides 3D inspection targets.
+  - `ElectricalCabinet.ts` builds the MCC interior, latched emergency stop, front controls, indicators, and live meters.
 - `src/character/` & `src/camera/` & `src/interaction/`
   - `BatyrzhanModel.ts` & `CharacterController.ts`: Articulated adult electrician mesh, procedural walk/run/idle/interact/inspect animations, headlamp spotlight, and AABB collision.
   - `CameraController.ts`: 3rd-person orbit with collider pullback, 1st-person eye camera, cabinet inspection framing, and presentation spline camera.
   - `InteractionSystem.ts`: Proximity target selection and cabinet component raycasting.
 - `src/simulation/`, `src/safety/`, `src/faults/`, `src/diagnostics/`, `src/modernization/`, `src/missions/`, `src/presentation/`
   - Domain engines decoupled from DOM and Three.js rendering, unit-tested via Vitest (`src/simulation/Simulation.test.ts`).
+  - `PowerNetwork.ts` evaluates the directed edges, equipment positions, access interlocks, and motor run request. `ElectricalSimulation.ts` uses the network state to calculate motor operation, telemetry, and protection. `SafetySystem.ts` evaluates simulated work authorization and LOTO for access.
 - `src/audio/`, `src/i18n/`, `src/settings/`, `src/ui/`
-  - Web Audio procedural synthesizer, Kazakh/Russian localization dictionaries, LOW/MEDIUM/HIGH graphics presets, performance monitor, HTML5 Canvas comparison charts, and non-detaching HUD manager (`UIManager.ts`).
+  - `PowerPanel.ts` connects the bilingual diagram, equipment inspector, and exercise completion criteria to the same state used by the scene. `AudioEngine.ts` plays the generated motor and switch effects alongside the existing audio beds. The performance HUD reports measured frame time, draw calls, triangles, and adaptive pixel ratio.

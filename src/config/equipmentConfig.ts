@@ -35,6 +35,7 @@ export const DEFAULT_AFTER_MOTOR_SPEC: MotorNameplateSpec = {
 
 export const PUMPJACK_KINEMATICS = {
   motorToGearboxPulleyRatio: 3.4, // Motor pulley -> Gearbox input sheave
+  gearboxInputSheaveRadiusM: 0.42,
   gearboxRatio: 28.5, // Double-reduction herringbone gearbox ratio
   crankLengthM: 0.78,
   pitmanLengthM: 2.83,

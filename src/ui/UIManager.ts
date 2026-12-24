@@ -65,6 +65,7 @@ export interface UICallbacks {
   onTogglePipelineHeat: () => void;
   onReportOpened: () => void;
   onComparisonOpened: () => void;
+  onOpenPower: () => void;
 }
 
 export class UIManager {
@@ -384,6 +385,7 @@ export class UIManager {
           <button class="btn btn-sm ${mode === 'before' ? 'btn-active' : ''}" data-act="mode-before">BEFORE (DOL)</button>
           <button class="btn btn-sm ${mode === 'after' ? 'btn-active' : ''}" data-act="mode-after">AFTER (VFD)</button>
           <button class="btn btn-sm btn-primary" data-act="open-mod">${t('menu.modernization')}</button>
+          <button class="btn btn-sm" data-act="open-power">${t('power.diagram')}</button>
           <button id="hud-missions-btn" class="btn btn-sm" data-act="open-missions">${t('menu.missions')} (0/10)</button>
           <button class="btn btn-sm" data-act="open-pres">${t('menu.presentation')}</button>
           <button class="btn btn-sm" data-act="open-about">${t('menu.about')}</button>
@@ -841,6 +843,7 @@ export class UIManager {
       }
       el.addEventListener('click', () => {
         switch (act) {
+          case 'open-power': this.cb.onOpenPower(); break;
           case 'mode-before': this.cb.onSwitchModernization('before'); break;
           case 'mode-after': this.cb.onSwitchModernization('after'); break;
           case 'open-mod': this.setModal('modernization'); break;

@@ -9,14 +9,14 @@
 
 ## Key Capabilities
 
-- **3D Oilfield Site (`src/environment/OilfieldEnvironment.ts`)**: Beam pumping unit on concrete foundation, 10/0.4 kV transformer substation with safety fence and overhead catenary drop leads, oil flowline with electrical heat tracing, copper grounding grid, safety board, maintenance workbench, field service pickup truck, and distant oilfield silhouettes.
+- **3D Oilfield Site** includes the beam pumping unit, heated flowline, workbench, service truck, and connected electrical yard. The yard contains an overhead three-phase line, Q0, the three-pole РЛНД and its earthing blades, and a three-compartment КТП with selectable 6/0.4 and 10/0.4 kV profiles.
 - **Mechanically Synchronized Beam Pumping Unit (`src/equipment/BeamPumpingUnit.ts`, `src/simulation/MechanicalSimulation.ts`)**: Exact 4-bar linkage solver synchronizing electric motor shaft → belt pulleys → gearbox → cranks & counterweights → pitman connecting rods → walking beam → horsehead → polished rod.
-- **Interactive Electrical Control Cabinet (`src/equipment/ElectricalCabinet.ts`)**: Hinged door, lock, LOTO padlock/tag visual, DIN rails, wire ducts, QF1 main breaker, X1 terminals, copper PE grounding busbar, live Voltmeter/Ammeter panel, START/STOP/E-STOP buttons, and hot-swappable **BEFORE (DOL KM1 + KK1)** vs **AFTER (VFD with live OLED screen + EMPR)** interior.
-- **Coupled Electrical Simulation (`src/simulation/ElectricalSimulation.ts`)**: Models 3-phase supply, voltage sag during DOL locked-rotor inrush (~6.1×), VFD smooth frequency/voltage ramp (~1.2×), mechanical rod-load coupling, thermal heating, and 10 fault scenarios.
+- **Interactive Motor Control Cabinet** has QF3, QFC, X1, PE, a live meter, five status lamps, and 3D START, STOP, E-STOP and RESET pushbuttons. Its virtual cutaway supports **BEFORE (DOL)** and **AFTER (VFD)** inspection. The QF1 incoming breaker and QF2 pump feeder are in the КТП distribution bay.
+- **Connected Electrical Simulation** drives the single-line diagram and couples DOL/VFD starting, protection, coast-down, motor heating, and the mechanical solver.
 - **Industrial Safety & LOTO (`src/safety/SafetySystem.ts`)**: Enforces PPE inspection, work permit, breaker isolation, LOTO padlock/tag, and zero-voltage verification before maintenance repairs.
 - **Modernization Proposal & Animated Charts (`src/modernization/ModernizationSystem.ts`, `src/ui/ComparisonChartCanvas.ts`)**: Side-by-side BEFORE vs AFTER comparison with editable motor nameplate parameters and animated startup current & torque charts.
-- **10 Structured Training Missions + Free Exploration (`src/missions/MissionSystem.ts`)** and **10-Stage Live Cinematic Presentation Mode (`src/presentation/PresentationMode.ts`)** for demonstration to the university rector.
-- **Bilingual Kazakh (`kk`) & Russian (`ru`) Localization (`src/i18n/`)** and **Procedural Web Audio (`src/audio/AudioEngine.ts`)**.
+- **Training** includes the original missions, free exploration and presentation, plus ten electrical exercises that evaluate equipment states and player actions.
+- **Kazakh and Russian** are available throughout the interface. The physical pushbuttons and motor use generated sound effects.
 
 ## Controls
 
@@ -25,10 +25,13 @@
 | `W A S D` | Move Batyrzhan |
 | `Shift` | Run |
 | `Mouse Drag` / `Wheel` | Orbit camera / Zoom |
-| `E` | Interact with nearest equipment / Enter cabinet inspection |
+| `E` | Inspect nearby equipment |
 | `F` | Toggle hard-hat headlamp |
 | `V` | Switch 3rd-person / 1st-person camera |
 | `Esc` | Exit inspection / presentation or toggle Main Menu |
+| **Бір сызықты сұлба / Однолинейная схема** | Open the live diagram, locate equipment in 3D, or select electrical exercises |
+
+Use the virtual cutaway control to see a compartment while its physical door stays closed. The electrical overlay colors conductors by their simulated state. The exercises include virtual grid interruption and protection faults.
 
 ## Development & Build Commands
 
@@ -38,6 +41,8 @@ npm run dev
 npm run build
 npm test
 ```
+
+Run `node scripts/verify-power-browser.mjs` while the development server is running. Set `CHROME_PATH` if Chrome is in a custom location. The test saves images to [screenshots/power](screenshots/power/). See the [engineering report](ENGINEERING_REPORT.md) for assumptions and verification.
 
 ## Updating Batyrzhan's Appearance & Real Equipment Specifications
 

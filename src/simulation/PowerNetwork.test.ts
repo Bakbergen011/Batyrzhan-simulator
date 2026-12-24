@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest';
+import { ElectricalSimulation } from './ElectricalSimulation';
+import { MechanicalSimulation } from './MechanicalSimulation';
+import { PowerNetwork } from './PowerNetwork';
+
+describe('radial power network', () => {
+  it('maps the illustrative transformation and isolates the independent feeders', () => {
+    const n = new PowerNetwork(3);
+    expect(n.voltage).toMatchObject({ line: 10_000, cable: 10_000, secondary: 400, bus: 400, feeder: 400, motor: 0 });
+    expect(n.setPrimary(6)).toBe('preset');
+    n.act('source', 'OFF');
+    expect(n.setPrimary(6)).toBeUndefined();
+    n.act('source', 'ON');
+    expect(n.voltage.line).toBe(6_000);
+    n.act('aux3');
+    n.act('qf2', 'OFF');
+    expect(n.voltage).toMatchObject({ secondary: 400, bus: 400, aux3: 400, feeder: 0, cabinet: 0 });
+    n.act('qf1', 'OFF');
+    expect(n.voltage).toMatchObject({ secondary: 400, bus: 0, aux3: 0, feeder: 0 });
+  });
+
+  it('blocks QS1 operation under load and requires positional isolation during an outage', () => {
+    const n = new PowerNetwork();
+    expect(n.act('qs')).toBe('interruptFirst');
+    expect(n.act('ground')).toBe('groundConflict');
+    expect(n.setDoor('hv', true)).toBe('isolateHV');
+    n.setGridAvailable(false);
+    expect(n.act('qs')).toBe('interruptFirst');
+    expect(n.act('verifyHV')).toBe('isolateHV');
+    n.act('source', 'OFF');
+    n.act('qs', 'OFF');
+    expect(n.act('ground')).toBe('verifyHV');
+    n.act('verifyHV');
+    n.act('ground');
+    expect(n.grounded).toBe(true);
+    expect(n.voltage.cable).toBe(0);
+    expect(n.act('qs')).toBe('groundConflict');
+    expect(n.setDoor('hv', true)).toBeUndefined();
+    expect(n.setDoor('transformer', true)).toBeUndefined();
+    expect(n.setDoor('lv', true)).toBe('lvIsolation');
+    n.act('qf1', 'OFF');
+    expect(n.setDoor('lv', true)).toBeUndefined();
+    n.setGridAvailable(true);
+    expect(n.act('source', 'ON')).toBe('closeKtp');
+    expect(n.act('ground')).toBe('closeKtp');
+    expect(n.voltage).toMatchObject({ line: 10_000, switchedLine: 0, cable: 0, secondary: 0, bus: 0 });
+    n.setDoor('hv', false);
+    n.setDoor('transformer', false);
+    expect(n.act('source', 'ON')).toBe('closeKtp');
+    n.setDoor('lv', false);
+    n.act('ground');
+    n.act('qs', 'ON');
+    n.act('source', 'ON');
+    expect(n.voltage.secondary).toBe(400);
+    expect(n.grounded).toBe(false);
+  });
+
+  it('propagates transformer and control faults and holds tripped handles through reset', () => {
+    const n = new PowerNetwork();
+    n.act('start');
+    n.act('transformerFault');
+    expect(n.position.fuses).toBe('TRIPPED');
+    expect(n.voltage).toMatchObject({ cable: 10_000, primary: 0, secondary: 0, motor: 0 });
+    expect(n.act('reset')).toBe('isolateHV');
+    n.act('source', 'OFF');
+    n.act('qs', 'OFF');
+    n.act('verifyHV');
+    n.act('ground');
+    expect(n.act('reset')).toBeUndefined();
+    expect(n.position.fuses).toBe('OFF');
+    n.act('ground');
+    n.act('qs', 'ON');
+    n.act('fuses', 'ON');
+    n.act('source', 'ON');
+    expect(n.voltage.secondary).toBe(400);
+    expect(n.contactor).toBe(false);
+    n.act('start');
+    n.act('controlTrip');
+    expect(n.position.control).toBe('TRIPPED');
+    expect(n.voltage).toMatchObject({ cabinet: 400, control: 0, motor: 0 });
+    expect(n.act('start')).toBe('protection');
+    expect(n.act('control', 'ON')).toBe('resetHandle');
+    n.act('control');
+    n.act('control');
+    expect(n.voltage.control).toBe(400);
+    expect(n.contactor).toBe(false);
+  });
+
+  it('requires MCC clearance and keeps the cabinet dead while physically open', () => {
+    const n = new PowerNetwork();
+    expect(n.setDoor('mcc', true, true)).toBe('mccIsolation');
+    n.act('qf1', 'OFF');
+    n.lockedOut = true;
+    expect(n.setDoor('mcc', true)).toBe('mccIsolation');
+    expect(n.setDoor('mcc', true, true)).toBeUndefined();
+    expect(n.act('qf1', 'ON')).toBe('lockout');
+    n.lockedOut = false;
+    expect(n.act('qf1', 'ON')).toBe('closeMcc');
+    expect(n.act('start')).toBe('closeMcc');
+    expect(n.voltage.feeder).toBe(0);
+    n.setDoor('mcc', false);
+    expect(n.act('qf1', 'ON')).toBeUndefined();
+    expect(n.ready).toBe(true);
+  });
+});
+
+describe('shared electrical and pump drive behavior', () => {
+  it.each(['before', 'after'] as const)('requires a fresh start in %s mode after loss, STOP and E-STOP', mode => {
+    const e = new ElectricalSimulation();
+    e.setMode(mode);
+    expect(e.commandStart().accepted).toBe(true);
+    e.step(0.05, 1, 1);
+    expect(e.getState().lineCurrentA).toBeGreaterThan(0);
+    e.setTransformerSupply(false);
+    expect(e.getState()).toMatchObject({ transformerSecondaryV: 0, contactorEnergized: false, lineCurrentA: 0 });
+    expect(e.commandStart().accepted).toBe(false);
+    e.setTransformerSupply(true);
+    expect(e.network.voltage.cabinet).toBe(400);
+    expect(e.network.contactor).toBe(false);
+    e.commandStart();
+    e.setEmergencyStop(true);
+    expect(e.commandStart().accepted).toBe(false);
+    e.setEmergencyStop(false);
+    expect(e.network.contactor).toBe(false);
+    e.commandStart();
+    expect(e.network.contactor).toBe(true);
+    e.commandStop();
+    expect(e.getState().lineCurrentA).toBe(0);
+    expect(e.network.voltage.motor).toBe(0);
+  });
+
+  it('lets the coupled pump coast before stopping and blocks start after a protection trip', () => {
+    const e = new ElectricalSimulation();
+    const m = new MechanicalSimulation();
+    const step = () => {
+      e.step(0.05, 1, 1);
+      m.step(0.05, e.getState().motorSpeedRpm);
+    };
+    e.commandStart();
+    for (let i = 0; i < 85; i++) step();
+    const rpm = e.getState().motorSpeedRpm;
+    expect(m.getState().isMoving).toBe(true);
+    e.injectFault('protection_relay_trip');
+    expect(e.network.position.qf3).toBe('TRIPPED');
+    expect(e.commandStart().accepted).toBe(false);
+    step();
+    expect(e.getState().motorSpeedRpm).toBeGreaterThan(0);
+    expect(e.getState().motorSpeedRpm).toBeLessThan(rpm);
+    for (let i = 0; i < 150; i++) step();
+    expect(m.getState().isMoving).toBe(false);
+    const angle = m.getState().crankAngleRad;
+    step();
+    expect(m.getState().crankAngleRad).toBe(angle);
+    expect(e.resetProtectionTrip()).toBeUndefined();
+    expect(e.network.position.qf3).toBe('OFF');
+    expect(e.networkAction('qf3')).toBeUndefined();
+    expect(e.network.contactor).toBe(false);
+    expect(e.commandStart().accepted).toBe(true);
+  });
+});

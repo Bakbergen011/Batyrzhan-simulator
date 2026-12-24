@@ -1,10 +1,10 @@
 import * as THREE from 'three';
+import type { PowerNetwork } from '../simulation/PowerNetwork';
 import {
   CabinetComponentInfo,
   ColliderBox,
   ElectricalState,
   ModernizationMode,
-  SafetyState,
 } from '../core/Types';
 import { ProceduralTextures } from '../scene/Textures';
 
@@ -89,6 +89,9 @@ export class ElectricalCabinet {
   private doorAngle = 0;
   private targetDoorAngle = 0;
   private isOpen = false;
+  private cutaway = false;
+  private buttonTimers = new Map<string, number>();
+  private buttonDepth = new Map<string, number>();
 
   private beforeGroup = new THREE.Group();
   private afterGroup = new THREE.Group();
@@ -98,6 +101,8 @@ export class ElectricalCabinet {
   private lampPowerMat: THREE.MeshStandardMaterial;
   private lampRunMat: THREE.MeshStandardMaterial;
   private lampFaultMat: THREE.MeshStandardMaterial;
+  private lampReadyMat = new THREE.MeshStandardMaterial({ color: 0x9fc348, emissive: 0xaede4d });
+  private lampTripMat = new THREE.MeshStandardMaterial({ color: 0xd49b29, emissive: 0xf7b734 });
 
   private vfdScreenCtx: CanvasRenderingContext2D;
   private vfdScreenTex: THREE.CanvasTexture;
@@ -209,7 +214,16 @@ export class ElectricalCabinet {
       new THREE.Vector3(-0.22, 1.56, -0.13)
     );
     this.group.add(qf1Mesh);
-    this.group.add(this.makeDecal('QF1 100A', 0.12, 0.04, new THREE.Vector3(-0.22, 1.64, -0.072)));
+    this.group.add(this.makeDecal('QF3', 0.12, 0.04, new THREE.Vector3(-0.22, 1.64, -0.072)));
+    const controlBreaker = this.registerComponent(
+      'control_breaker', new THREE.BoxGeometry(0.11, 0.14, 0.11), cabinetMat.clone(),
+      new THREE.Vector3(0.30, 1.56, -0.11)
+    );
+    this.group.add(controlBreaker);
+    this.group.add(this.makeDecal('QFC', 0.10, 0.035, new THREE.Vector3(0.30, 1.66, -0.048)));
+    const controlLever = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.027, 0.05), darkMat);
+    controlLever.position.set(0, -0.012, 0.062);
+    controlBreaker.add(controlLever);
 
     // Breaker toggle handle
     this.breakerHandleGroup.position.set(-0.22, 1.56, -0.07);
@@ -334,6 +348,10 @@ export class ElectricalCabinet {
     doorPanel.position.set(cabW / 2, cabH / 2, 0);
     doorPanel.castShadow = true;
     this.doorPivot.add(doorPanel);
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(0.73, 0.68, 0.034), darkMat);
+    fascia.position.set(cabW / 2, 1.005, 0.026);
+    this.doorPivot.add(fascia);
+    this.doorPivot.add(this.makeDecal('MCC-01 / ЖЕТЕК · ПРИВОД', 0.66, 0.071, new THREE.Vector3(0.47, 1.32, 0.053)));
 
     // Hinges on left edge
     for (const hy of [0.22, 0.74, 1.26]) {
@@ -358,7 +376,7 @@ export class ElectricalCabinet {
       new THREE.PlaneGeometry(0.42, 0.2),
       new THREE.MeshBasicMaterial({ map: this.doorGaugeTex })
     );
-    gaugeScreen.position.set(cabW * 0.5, 1.15, 0.022);
+    gaugeScreen.position.set(cabW * 0.5, 1.15, 0.049);
     this.doorPivot.add(gaugeScreen);
 
     // Status Indicator Lights on Door
@@ -367,15 +385,18 @@ export class ElectricalCabinet {
     this.lampFaultMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x000000, emissiveIntensity: 0.0 });
 
     const lampGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.025, 12);
-    for (const [lx, mat] of [
-      [0.3, this.lampPowerMat],
-      [0.47, this.lampRunMat],
-      [0.64, this.lampFaultMat],
-    ] as [number, THREE.MeshStandardMaterial][]) {
+    for (const [lx, mat, label] of [
+      [0.21, this.lampPowerMat, 'СЕТЬ'],
+      [0.34, this.lampReadyMat, 'ГОТОВ'],
+      [0.47, this.lampRunMat, 'РАБОТА'],
+      [0.60, this.lampFaultMat, 'АВАРИЯ'],
+      [0.73, this.lampTripMat, 'ЗАЩИТА'],
+    ] as [number, THREE.MeshStandardMaterial, string][]) {
       const lamp = new THREE.Mesh(lampGeo, mat);
       lamp.rotation.x = Math.PI / 2;
-      lamp.position.set(lx, 0.96, 0.022);
+      lamp.position.set(lx, 0.96, 0.051);
       this.doorPivot.add(lamp);
+      this.doorPivot.add(this.makeDecal(label, 0.12, 0.032, new THREE.Vector3(lx, 0.914, 0.05)));
     }
 
     // Door Pushbuttons: START, STOP, E-STOP (interactive!)
@@ -383,7 +404,7 @@ export class ElectricalCabinet {
       'btn_start',
       new THREE.CylinderGeometry(0.028, 0.028, 0.03, 14),
       new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.35 }),
-      new THREE.Vector3(0.32, 0.82, 0.025)
+      new THREE.Vector3(0.24, 0.82, 0.083)
     );
     startBtn.rotation.x = Math.PI / 2;
     this.doorPivot.add(startBtn);
@@ -392,7 +413,7 @@ export class ElectricalCabinet {
       'btn_stop',
       new THREE.CylinderGeometry(0.028, 0.028, 0.03, 14),
       new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 }),
-      new THREE.Vector3(0.47, 0.82, 0.025)
+      new THREE.Vector3(0.39, 0.82, 0.083)
     );
     stopBtn.rotation.x = Math.PI / 2;
     this.doorPivot.add(stopBtn);
@@ -402,17 +423,27 @@ export class ElectricalCabinet {
       new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 })
     );
     estopCollar.rotation.x = Math.PI / 2;
-    estopCollar.position.set(0.64, 0.82, 0.02);
+    estopCollar.position.set(0.72, 0.82, 0.063);
     this.doorPivot.add(estopCollar);
 
     const estopBtn = this.registerComponent(
       'btn_estop',
-      new THREE.CylinderGeometry(0.036, 0.032, 0.04, 14),
+      new THREE.CylinderGeometry(0.041, 0.027, 0.048, 20),
       new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.3 }),
-      new THREE.Vector3(0.64, 0.82, 0.035)
+      new THREE.Vector3(0.72, 0.82, 0.094)
     );
     estopBtn.rotation.x = Math.PI / 2;
     this.doorPivot.add(estopBtn);
+    const reset = this.registerComponent('btn_reset', new THREE.CylinderGeometry(0.027, 0.027, 0.032, 14),
+      new THREE.MeshStandardMaterial({ color: 0x2b7ecc, roughness: 0.34 }), new THREE.Vector3(0.54, 0.82, 0.083));
+    reset.rotation.x = Math.PI / 2;
+    this.doorPivot.add(reset);
+    for (const [x, label, button] of [
+      [0.24, 'ПУСК', startBtn], [0.39, 'СТОП', stopBtn], [0.54, 'СБРОС', reset], [0.72, 'АВАР. СТОП', estopBtn],
+    ] as const) {
+      this.buttonDepth.set(button.userData.componentId as string, button.position.z);
+      this.doorPivot.add(this.makeDecal(label, 0.14, 0.042, new THREE.Vector3(x, 0.746, 0.050)));
+    }
   }
 
   private makeDecal(text: string, w: number, h: number, pos: THREE.Vector3): THREE.Mesh {
@@ -464,6 +495,17 @@ export class ElectricalCabinet {
     return this.isOpen;
   }
 
+  setCutaway(enabled: boolean): void {
+    this.cutaway = enabled;
+    this.doorPivot.visible = !enabled;
+  }
+
+  getCutaway(): boolean { return this.cutaway; }
+
+  press(id: string, time: number): void {
+    if (this.buttonDepth.has(id)) this.buttonTimers.set(id, time + 0.18);
+  }
+
   setModernizationMode(mode: ModernizationMode): void {
     this.beforeGroup.visible = mode === 'before';
     this.afterGroup.visible = mode === 'after';
@@ -488,8 +530,8 @@ export class ElectricalCabinet {
 
   getInspectCameraTarget(): { eye: THREE.Vector3; lookAt: THREE.Vector3 } {
     this.group.updateMatrixWorld();
-    const localEye = new THREE.Vector3(0.05, 1.24, 1.48);
-    const localLook = new THREE.Vector3(0.0, 1.18, -0.08);
+    const localEye = new THREE.Vector3(0.05, this.cutaway || this.isOpen ? 1.24 : 1.37, 1.55);
+    const localLook = new THREE.Vector3(0.0, this.cutaway || this.isOpen ? 1.18 : 1.30, this.cutaway || this.isOpen ? -0.08 : 0.28);
     return {
       eye: localEye.applyMatrix4(this.group.matrixWorld),
       lookAt: localLook.applyMatrix4(this.group.matrixWorld),
@@ -499,26 +541,35 @@ export class ElectricalCabinet {
   update(
     dt: number,
     elec: Readonly<ElectricalState>,
-    safety: Readonly<SafetyState>,
-    timeSec: number
+    timeSec: number,
+    network: PowerNetwork
   ): void {
     // Smooth door swing
     this.doorAngle += (this.targetDoorAngle - this.doorAngle) * Math.min(1, dt * 6.5);
     this.doorPivot.rotation.y = this.doorAngle;
 
     // Breaker handle & LOTO padlock visibility
-    this.breakerHandleGroup.rotation.x = elec.mainBreakerClosed ? -0.45 : 0.45;
-    this.lotoPadlockGroup.visible = safety.lotoLockApplied;
+    this.breakerHandleGroup.rotation.x = network.position.qf3 === 'TRIPPED' ? 0 : network.position.qf3 === 'ON' ? -0.45 : 0.45;
+    this.lotoPadlockGroup.visible = false;
+    const controlLever = this.componentMeshes.get('control_breaker')?.children[0];
+    if (controlLever) controlLever.rotation.x = network.position.control === 'TRIPPED' ? 0 : network.position.control === 'ON' ? -0.45 : 0.45;
 
     // Status lamps
     this.lampPowerMat.emissiveIntensity =
-      elec.transformerSupplyAvailable && elec.mainBreakerClosed ? 1.1 : 0.05;
+      network.voltage.cabinet ? 1.1 : 0.05;
     this.lampRunMat.emissive.setHex(0x22c55e);
     this.lampRunMat.emissiveIntensity =
-      elec.operatingState === 'RUNNING' || elec.operatingState === 'STARTING' ? 1.2 : 0.0;
+      network.contactor ? 1.2 : 0.0;
     this.lampFaultMat.emissive.setHex(0xef4444);
     this.lampFaultMat.emissiveIntensity =
-      elec.protectionTripped || elec.activeFault !== 'none' ? 1.4 : 0.0;
+      elec.activeFault !== 'none' || !network.transformerAvailable ? 1.4 : 0.0;
+    this.lampReadyMat.emissiveIntensity = network.ready ? 0.85 : 0;
+    this.lampTripMat.emissiveIntensity = elec.protectionTripped ? 1.15 : 0;
+    for (const [id, depth] of this.buttonDepth) {
+      const button = this.componentMeshes.get(id)!;
+      const pressed = (this.buttonTimers.get(id) ?? 0) > timeSec || id === 'btn_estop' && network.emergencyStop;
+      button.position.z = THREE.MathUtils.lerp(button.position.z, depth - (pressed ? 0.022 : 0), 1 - Math.exp(-dt * 20));
+    }
 
     // Update CanvasTextures at ~5 Hz for efficiency
     if (timeSec - this.lastDisplayUpdate > 0.2) {

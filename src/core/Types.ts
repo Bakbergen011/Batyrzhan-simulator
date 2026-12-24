@@ -94,6 +94,7 @@ export interface ElectricalState {
 
 export interface MechanicalState {
   motorShaftAngleRad: number;
+  beltTravelM: number;
   gearboxInputAngleRad: number;
   crankAngleRad: number;
   walkingBeamAngleRad: number;
@@ -133,7 +134,7 @@ export interface CabinetComponentInfo {
 
 export interface InteractiveTarget {
   id: string;
-  category: 'cabinet' | 'pumpjack' | 'motor' | 'transformer' | 'pipeline_heater' | 'safety_sign' | 'service_truck' | 'grounding' | 'workbench';
+  category: 'cabinet' | 'pumpjack' | 'motor' | 'transformer' | 'power_yard' | 'pipeline_heater' | 'safety_sign' | 'service_truck' | 'grounding' | 'workbench';
   titleKey: string;
   promptKey: string;
   position: { x: number; y: number; z: number };

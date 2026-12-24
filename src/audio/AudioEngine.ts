@@ -1,11 +1,14 @@
 import { ElectricalState, MechanicalState } from '../core/Types';
+import motorUrl from './clips/motor.wav?url';
+import switchUrl from './clips/switch.wav?url';
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
   private masterGain: GainNode | null = null;
-  private motorOsc: OscillatorNode | null = null;
+  private motorLoop: AudioBufferSourceNode | null = null;
   private motorGain: GainNode | null = null;
+  private switchSample: AudioBuffer | null = null;
   private txOsc: OscillatorNode | null = null;
   private txGain: GainNode | null = null;
   private windGain: GainNode | null = null;
@@ -32,6 +35,7 @@ export class AudioEngine {
         this.masterGain.gain.value = this.enabled ? 0.38 : 0.0;
         this.masterGain.connect(this.ctx.destination);
         this.setupContinuousBeds();
+        void this.loadMachineSounds(this.ctx, this.masterGain);
       } catch {
         this.ctx = null;
       }
@@ -41,24 +45,30 @@ export class AudioEngine {
     }
   }
 
+  private async loadMachineSounds(ctx: AudioContext, master: GainNode): Promise<void> {
+    const decode = async (url: string) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Audio asset unavailable');
+      return ctx.decodeAudioData(await response.arrayBuffer());
+    };
+    await Promise.allSettled([
+      decode(switchUrl).then(sound => { this.switchSample = sound; }),
+      decode(motorUrl).then(sound => {
+        this.motorLoop = ctx.createBufferSource();
+        this.motorLoop.buffer = sound;
+        this.motorLoop.loop = true;
+        this.motorGain = ctx.createGain();
+        this.motorGain.gain.value = 0;
+        this.motorLoop.connect(this.motorGain).connect(master);
+        this.motorLoop.start();
+      }),
+    ]);
+  }
+
   private setupContinuousBeds(): void {
     if (!this.ctx || !this.masterGain) return;
 
-    // 1. Motor electromagnetic hum (pitch & volume follow RPM)
-    this.motorOsc = this.ctx.createOscillator();
-    this.motorOsc.type = 'sawtooth';
-    this.motorOsc.frequency.value = 50;
-    const motorFilter = this.ctx.createBiquadFilter();
-    motorFilter.type = 'lowpass';
-    motorFilter.frequency.value = 260;
-    this.motorGain = this.ctx.createGain();
-    this.motorGain.gain.value = 0;
-    this.motorOsc.connect(motorFilter);
-    motorFilter.connect(this.motorGain);
-    this.motorGain.connect(this.masterGain);
-    this.motorOsc.start();
-
-    // 2. 50Hz Transformer substation hum
+    // Existing transformer and ambient beds.
     this.txOsc = this.ctx.createOscillator();
     this.txOsc.type = 'triangle';
     this.txOsc.frequency.value = 100;
@@ -91,15 +101,14 @@ export class AudioEngine {
   }
 
   update(elec: Readonly<ElectricalState>, mech: Readonly<MechanicalState>): void {
-    if (!this.ctx || !this.motorOsc || !this.motorGain || !this.txGain || !this.enabled) return;
+    if (!this.ctx || !this.txGain || !this.enabled) return;
 
     const now = this.ctx.currentTime;
     const speedRatio = Math.min(1.2, elec.motorSpeedRpm / 1480);
-    const targetFreq = 42 + speedRatio * 96;
-    const targetVol = elec.motorSpeedRpm > 5 ? 0.05 + speedRatio * 0.14 : 0.0;
+    const targetVol = speedRatio * 0.45;
 
-    this.motorOsc.frequency.setTargetAtTime(targetFreq, now, 0.1);
-    this.motorGain.gain.setTargetAtTime(targetVol, now, 0.1);
+    this.motorLoop?.playbackRate.setTargetAtTime(0.48 + speedRatio * 0.52, now, 0.1);
+    this.motorGain?.gain.setTargetAtTime(targetVol, now, 0.1);
     this.txGain.gain.setTargetAtTime(elec.transformerSupplyAvailable ? 0.025 : 0.0, now, 0.15);
 
     // Subtle mechanical stroke thump at bottom/top dead center of crank
@@ -128,7 +137,11 @@ export class AudioEngine {
   }
 
   playContactorClack(): void {
-    this.playTone(135, 0.06, 'square', 0.22);
+    if (!this.ctx || !this.masterGain || !this.enabled || !this.switchSample) return;
+    const button = this.ctx.createBufferSource();
+    button.buffer = this.switchSample;
+    button.connect(this.masterGain);
+    button.start();
   }
 
   playBeep(): void {

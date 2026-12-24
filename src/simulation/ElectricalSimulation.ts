@@ -8,26 +8,28 @@ import {
   DEFAULT_AFTER_MOTOR_SPEC,
   DEFAULT_BEFORE_MOTOR_SPEC,
 } from '../config/equipmentConfig';
+import { NetworkAction, Position, PowerNetwork } from './PowerNetwork';
 
 export class ElectricalSimulation {
+  readonly network = new PowerNetwork();
   private mode: ModernizationMode = 'before';
   private beforeSpec: MotorNameplateSpec = { ...DEFAULT_BEFORE_MOTOR_SPEC };
   private afterSpec: MotorNameplateSpec = { ...DEFAULT_AFTER_MOTOR_SPEC };
   private state: ElectricalState;
-  private startCommanded = false;
-  private stopCommanded = false;
-  private emergencyStopLatched = false;
+  private injectedFault: FaultType = 'none';
   private overloadThermalAccumulator = 0;
 
   constructor() {
     this.state = this.createInitialState();
+    this.network.act('aux1', 'ON');
+    this.syncNetwork();
   }
 
   private createInitialState(): ElectricalState {
     return {
       transformerSupplyAvailable: true,
       transformerPrimaryKv: 10.0,
-      transformerSecondaryV: 382,
+      transformerSecondaryV: 400,
       mainBreakerClosed: true,
       contactorEnergized: false,
       vfdEnabled: false,
@@ -35,9 +37,9 @@ export class ElectricalSimulation {
       vfdActualFrequencyHz: 0,
       vfdRampTimeSec: 6.0,
       vfdDcBusV: 0,
-      phaseVoltages: [382, 381, 383],
+      phaseVoltages: [400, 398.8, 401.2],
       phaseCurrents: [0, 0, 0],
-      lineVoltageV: 382,
+      lineVoltageV: 400,
       lineCurrentA: 0,
       startingPeakCurrentA: 0,
       activePowerKw: 0,
@@ -67,6 +69,7 @@ export class ElectricalSimulation {
   }
 
   getState(): Readonly<ElectricalState> {
+    this.syncNetwork();
     return this.state;
   }
 
@@ -104,28 +107,40 @@ export class ElectricalSimulation {
     this.state.vfdTargetFrequencyHz = Math.max(20, Math.min(55, hz));
   }
 
-  setMainBreaker(closed: boolean): void {
-    this.state.mainBreakerClosed = closed;
-    if (!closed) {
-      this.startCommanded = false;
-      this.state.contactorEnergized = false;
-      this.state.vfdDcBusV = 0;
-      if (this.state.operatingState !== 'FAULT' && this.state.operatingState !== 'EMERGENCY_STOP') {
-        this.state.operatingState = 'ISOLATED_LOTO';
-      }
-    } else if (
-      this.state.operatingState === 'ISOLATED_LOTO' ||
-      this.state.operatingState === 'OFF'
-    ) {
-      this.state.operatingState = 'READY';
-    }
+  setMainBreaker(closed: boolean): string | undefined {
+    return this.networkAction('qf1', closed ? 'ON' : 'OFF');
   }
 
   setTransformerSupply(available: boolean): void {
-    this.state.transformerSupplyAvailable = available;
-    if (!available) {
-      this.state.contactorEnergized = false;
-      this.startCommanded = false;
+    this.network.setGridAvailable(available);
+    this.syncNetwork();
+  }
+
+  networkAction(action: NetworkAction, position?: Position): string | undefined {
+    if (action === 'start') return this.commandStart().reasonKey;
+    if (action === 'reset') return this.resetProtectionTrip();
+    const blocked = this.network.act(action, position);
+    this.syncNetwork();
+    return blocked && `power.warning.${blocked}`;
+  }
+
+  private syncNetwork(): void {
+    const n = this.network;
+    const s = this.state;
+    s.transformerSupplyAvailable = Boolean(n.voltage.secondary);
+    s.transformerPrimaryKv = n.primaryKv;
+    s.transformerSecondaryV = n.voltage.secondary;
+    s.mainBreakerClosed = n.position.qf1 === 'ON';
+    s.contactorEnergized = n.contactor;
+    s.protectionTripped = n.motorProtection || n.position.control === 'TRIPPED' || n.emergencyStop;
+    s.activeFault = n.emergencyStop ? 'emergency_stop_active' : this.injectedFault;
+    if (!n.voltage.cabinet) s.lineVoltageV = 0;
+    if (!n.contactor) {
+      s.lineCurrentA = s.activePowerKw = s.apparentPowerKva = s.powerFactor = 0;
+      s.phaseCurrents = [0, 0, 0];
+      s.operatingState = n.emergencyStop ? 'EMERGENCY_STOP' : n.motorProtection ? 'FAULT'
+        : s.motorSpeedRpm > 0 ? 'STOPPING' : !s.mainBreakerClosed ? 'ISOLATED_LOTO'
+          : n.ready ? 'READY' : 'OFF';
     }
   }
 
@@ -134,13 +149,13 @@ export class ElectricalSimulation {
   }
 
   commandStart(): { accepted: boolean; reasonKey?: string } {
-    if (this.emergencyStopLatched || this.state.activeFault === 'emergency_stop_active') {
+    if (this.network.emergencyStop) {
       return { accepted: false, reasonKey: 'warn.estop_latched' };
     }
-    if (!this.state.transformerSupplyAvailable) {
+    if (!this.network.voltage.secondary) {
       return { accepted: false, reasonKey: 'warn.no_supply' };
     }
-    if (!this.state.mainBreakerClosed) {
+    if (this.network.position.qf1 !== 'ON') {
       return { accepted: false, reasonKey: 'warn.breaker_open' };
     }
     if (this.state.protectionTripped || this.state.activeFault !== 'none') {
@@ -153,9 +168,10 @@ export class ElectricalSimulation {
       }
     }
 
-    this.startCommanded = true;
-    this.stopCommanded = false;
-    this.state.contactorEnergized = true;
+    if (this.network.contactor) return { accepted: true };
+    const blocked = this.network.act('start');
+    if (blocked) return { accepted: false, reasonKey: `power.warning.${blocked}` };
+    this.syncNetwork();
     this.state.operatingState = 'STARTING';
     this.state.startupElapsedSec = 0;
     this.state.startupProgress = 0;
@@ -167,48 +183,18 @@ export class ElectricalSimulation {
   }
 
   commandStop(): void {
-    this.startCommanded = false;
-    this.stopCommanded = true;
-    if (this.mode === 'before') {
-      this.state.contactorEnergized = false;
-    }
-    if (this.state.motorSpeedRpm > 5) {
-      this.state.operatingState = 'STOPPING';
-    } else {
-      this.state.contactorEnergized = false;
-      this.state.operatingState = this.state.mainBreakerClosed ? 'READY' : 'ISOLATED_LOTO';
-    }
+    this.networkAction('stop');
   }
 
   setEmergencyStop(active: boolean): void {
-    this.emergencyStopLatched = active;
-    if (active) {
-      this.startCommanded = false;
-      this.state.contactorEnergized = false;
-      this.state.activeFault = 'emergency_stop_active';
-      this.state.operatingState = 'EMERGENCY_STOP';
-      this.state.protectionTripped = true;
-      this.state.tripReasonKey = 'fault.emergency_stop_active.title';
-    } else {
-      if (this.state.activeFault === 'emergency_stop_active') {
-        this.state.activeFault = 'none';
-      }
-      this.state.protectionTripped = false;
-      this.state.tripReasonKey = null;
-      this.state.operatingState = this.state.mainBreakerClosed ? 'READY' : 'ISOLATED_LOTO';
-    }
+    this.networkAction(active ? 'estop' : 'release');
   }
 
   injectFault(fault: FaultType): void {
-    this.state.activeFault = fault;
+    if (fault !== 'emergency_stop_active') this.network.phasesAvailable = fault !== 'phase_loss';
     if (fault === 'none') {
-      this.state.protectionTripped = false;
-      this.state.tripReasonKey = null;
-      this.overloadThermalAccumulator = 0;
-      if (this.emergencyStopLatched) this.emergencyStopLatched = false;
-      if (this.state.operatingState === 'FAULT' || this.state.operatingState === 'EMERGENCY_STOP') {
-        this.state.operatingState = this.state.mainBreakerClosed ? 'READY' : 'ISOLATED_LOTO';
-      }
+      this.injectedFault = 'none';
+      this.syncNetwork();
       return;
     }
 
@@ -217,47 +203,38 @@ export class ElectricalSimulation {
       return;
     }
 
-    if (fault === 'protection_relay_trip') {
-      this.state.protectionTripped = true;
-      this.state.tripReasonKey = 'fault.protection_relay_trip.title';
-      this.state.contactorEnergized = false;
-      this.startCommanded = false;
-      this.state.operatingState = 'FAULT';
+    this.injectedFault = fault;
+    if (fault === 'protection_relay_trip' || fault === 'contactor_malfunction' && this.mode === 'before') {
+      this.trip(`fault.${fault}.title`);
     }
-
-    if (fault === 'contactor_malfunction' && this.mode === 'before') {
-      this.state.contactorEnergized = false;
-      this.startCommanded = false;
-      this.state.operatingState = 'FAULT';
-    }
+    this.syncNetwork();
   }
 
-  resetProtectionTrip(): void {
-    this.state.protectionTripped = false;
+  resetProtectionTrip(): string | undefined {
+    this.network.resetBlocked = this.state.motorTemperatureC > 75;
+    const blocked = this.network.act('reset');
+    if (blocked) return `power.warning.${blocked}`;
     this.state.tripReasonKey = null;
     this.overloadThermalAccumulator = 0;
-    if (this.state.activeFault === 'protection_relay_trip') {
-      this.state.activeFault = 'none';
-    }
-    if (this.state.activeFault === 'none' && !this.emergencyStopLatched) {
-      this.state.operatingState = this.state.mainBreakerClosed ? 'READY' : 'ISOLATED_LOTO';
-    }
+    if (this.injectedFault === 'protection_relay_trip') this.injectedFault = 'none';
+    this.syncNetwork();
   }
 
   step(dt: number, mechanicalLoadFactor: number, dynamicTorqueRatio: number): void {
+    this.syncNetwork();
     const spec = this.getActiveMotorSpec();
-    const fault = this.state.activeFault;
-    const supplyOn = this.state.transformerSupplyAvailable && this.state.mainBreakerClosed;
+    const fault = this.injectedFault;
+    const supplyOn = Boolean(this.network.voltage.cabinet);
 
     // 1. Supply & phase voltages
-    let vBase = this.state.transformerSupplyAvailable ? 382 : 0;
+    const vBase = this.network.voltage.cabinet;
     let v1 = vBase;
     let v2 = vBase * 0.997;
     let v3 = vBase * 1.003;
 
-    if (fault === 'phase_loss' && this.state.transformerSupplyAvailable) {
+    if (fault === 'phase_loss' && supplyOn) {
       v2 = 12; // Open L2 phase
-    } else if (fault === 'voltage_imbalance' && this.state.transformerSupplyAvailable) {
+    } else if (fault === 'voltage_imbalance' && supplyOn) {
       v1 = 398;
       v2 = 342;
       v3 = 389;
@@ -280,7 +257,6 @@ export class ElectricalSimulation {
     this.state.voltageImbalancePercent = vAvg > 10 ? (maxDev / vAvg) * 100 : 0;
     this.state.phaseVoltages = [v1, v2, v3];
     this.state.lineVoltageV = supplyOn ? vAvg : 0;
-    this.state.transformerSecondaryV = vBase;
 
     // VFD DC bus charging when breaker is closed in AFTER mode
     if (this.mode === 'after' && supplyOn) {
@@ -337,7 +313,7 @@ export class ElectricalSimulation {
       this.state.contactorEnergized &&
       supplyOn &&
       !this.state.protectionTripped &&
-      !this.emergencyStopLatched
+      !this.network.emergencyStop
     ) {
       if (this.mode === 'before') {
         // Traditional Direct-On-Line (DOL) startup
@@ -383,17 +359,6 @@ export class ElectricalSimulation {
           desiredRpm = spec.ratedRpm * (this.state.vfdActualFrequencyHz / spec.ratedFrequencyHz);
           currentMultiplier = 0.92; // Higher efficiency motor + VFD torque optimization
         }
-      }
-    } else if (this.state.operatingState === 'STOPPING' && this.mode === 'after' && supplyOn) {
-      // VFD controlled deceleration ramp
-      this.state.vfdActualFrequencyHz = Math.max(0, this.state.vfdActualFrequencyHz - dt * 10);
-      desiredRpm = spec.ratedRpm * (this.state.vfdActualFrequencyHz / spec.ratedFrequencyHz);
-      currentMultiplier = 0.35;
-      if (this.state.vfdActualFrequencyHz <= 0.5) {
-        this.state.contactorEnergized = false;
-        this.state.operatingState = this.state.mainBreakerClosed ? 'READY' : 'ISOLATED_LOTO';
-        desiredRpm = 0;
-        currentMultiplier = 0;
       }
     } else {
       // Coasting down
@@ -465,17 +430,21 @@ export class ElectricalSimulation {
 
     // Pipeline heating power (illustrative ~1.8 kW when active and breaker closed)
     const heatPowerKw =
-      supplyOn && this.state.pipelineHeatActive && fault !== 'pipeline_heating_fault' ? 1.8 : 0;
+      this.network.voltage.aux1 && this.state.pipelineHeatActive && fault !== 'pipeline_heating_fault' ? 1.8 : 0;
     this.state.energyConsumedKwh += ((this.state.activePowerKw + heatPowerKw) * dt) / 3600;
 
     // 4. Thermal modeling
     const ambient = this.state.ambientTemperatureC;
-    const loadHeat = Math.pow(this.state.lineCurrentA / spec.ratedCurrentA, 1.7) * 34;
+    const thermalCurrent = Math.min(
+      this.state.operatingState === 'STARTING' ? 2.5 : 3.0,
+      this.state.lineCurrentA / spec.ratedCurrentA
+    );
+    const loadHeat = thermalCurrent ** 1.7 * 34;
     const efficiencyCoolBonus = this.mode === 'after' ? -5.5 : 0;
     const overheatOffset = fault === 'motor_overheating' ? 56 : 0;
     const targetMotorTemp =
       ambient + 4 + loadHeat + efficiencyCoolBonus + overheatOffset;
-    const thermalRate = targetMotorTemp > this.state.motorTemperatureC ? 0.08 : 0.04;
+    const thermalRate = targetMotorTemp > this.state.motorTemperatureC ? 0.036 : 0.025;
     this.state.motorTemperatureC +=
       (targetMotorTemp - this.state.motorTemperatureC) * Math.min(1, dt * thermalRate);
 
@@ -484,14 +453,14 @@ export class ElectricalSimulation {
     this.state.cabinetTemperatureC +=
       (targetCabinetTemp - this.state.cabinetTemperatureC) * Math.min(1, dt * 0.12);
 
-    const targetOilTemp = ambient + 15 + (this.state.activePowerKw / 30) * 14;
+    const targetOilTemp = ambient + (this.network.voltage.secondary ? 15 + (this.state.activePowerKw / 30) * 14 : 0);
     this.state.transformerOilTempC +=
       (targetOilTemp - this.state.transformerOilTempC) * Math.min(1, dt * 0.06);
 
     const targetPipeTemp =
       fault === 'pipeline_heating_fault'
         ? ambient - 4 // Cooling down when heat trace fails
-        : this.state.pipelineHeatActive && supplyOn
+        : this.state.pipelineHeatActive && this.network.voltage.aux1
           ? 44.0
           : ambient + 2;
     this.state.pipelineHeatTempC +=
@@ -499,10 +468,8 @@ export class ElectricalSimulation {
   }
 
   private trip(reasonKey: string): void {
-    this.state.protectionTripped = true;
+    this.network.act('motorTrip');
     this.state.tripReasonKey = reasonKey;
-    this.state.contactorEnergized = false;
-    this.startCommanded = false;
-    this.state.operatingState = 'FAULT';
+    this.syncNetwork();
   }
 }

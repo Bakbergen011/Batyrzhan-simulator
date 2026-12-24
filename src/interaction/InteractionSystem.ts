@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { InteractiveTarget } from '../core/Types';
 import { SITE_LAYOUT } from '../config/equipmentConfig';
+import { DISCONNECTOR_POSITION } from '../equipment/PowerYard';
 
 export const INTERACTIVE_TARGETS: InteractiveTarget[] = [
   {
@@ -32,8 +33,16 @@ export const INTERACTIVE_TARGETS: InteractiveTarget[] = [
     category: 'transformer',
     titleKey: 'target.transformer.title',
     promptKey: 'target.transformer.prompt',
-    position: SITE_LAYOUT.transformerPosition,
-    radius: 3.8,
+    position: { ...SITE_LAYOUT.transformerPosition, z: SITE_LAYOUT.transformerPosition.z + 1.8 },
+    radius: 3.15,
+  },
+  {
+    id: 'qs',
+    category: 'power_yard',
+    titleKey: 'power.named_qs',
+    promptKey: 'power.inspect',
+    position: { ...DISCONNECTOR_POSITION, z: DISCONNECTOR_POSITION.z + 0.8 },
+    radius: 2.7,
   },
   {
     id: 'pipeline_heater',
@@ -103,10 +112,17 @@ export class InteractionSystem {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
     const hits = this.raycaster.intersectObjects(pickables, false);
     for (const hit of hits) {
-      if (hit.object.visible && hit.object.userData.componentId) {
+      if (this.isVisible(hit.object) && hit.object.userData.componentId) {
         return String(hit.object.userData.componentId);
       }
     }
     return null;
+  }
+
+  private isVisible(object: THREE.Object3D): boolean {
+    for (let parent: THREE.Object3D | null = object; parent; parent = parent.parent) {
+      if (!parent.visible) return false;
+    }
+    return true;
   }
 }

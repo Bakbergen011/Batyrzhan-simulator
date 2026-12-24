@@ -1,0 +1,110 @@
+.power-panel {
+  position: fixed;
+  right: 12px;
+  bottom: 1.1rem;
+  z-index: 24;
+  width: min(305px, calc(100vw - 2rem));
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid #657e79;
+  border-radius: 10px;
+  background: #111c21f5;
+  color: #e7efec;
+  box-shadow: 0 12px 45px #0008;
+  padding: 0.8rem 1rem;
+  font-size: 0.84rem;
+}
+.power-panel[hidden] { display: none; }
+.power-panel.power-overlay {
+  width: min(84rem, calc(100vw - 2rem));
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  max-height: 83vh;
+  transform: translate(-50%, -50%);
+  padding: clamp(0.8rem, 2.4vw, 1.7rem);
+}
+.power-panel header, .power-options, .power-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.power-panel header { justify-content: space-between; margin-bottom: 0.45rem; }
+.power-panel header > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.power-panel h2 { font-size: 1.12rem; margin: 0; }
+.power-panel h3 { margin: 0.25rem 0; font-size: 0.97rem; color: #f3c973; }
+.power-panel p { margin: 0.25rem 0 0.55rem; }
+.power-panel button, .power-panel select {
+  color: #e7efec;
+  background: #26373b;
+  border: 1px solid #506262;
+  padding: 0.36rem 0.66rem;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.power-panel button:hover, .power-panel button:focus-visible, .power-panel button[aria-pressed="true"] {
+  border-color: #f1c76d;
+  color: #fff5d7;
+}
+.power-message { margin-bottom: 0.55rem; padding: 0.45rem; background: #614414; color: #ffedbc; border-radius: 4px; }
+.power-disclaimer { color: #c4cecc; }
+.power-sld {
+  overflow-x: auto;
+  margin-top: 0.9rem;
+  padding: 1rem 0.7rem 0.75rem;
+  background: radial-gradient(#95aaa323 1px, transparent 1px) 0 0 / 12px 12px, #182529;
+  border: 1px solid #354b4e;
+  border-radius: 6px;
+}
+.power-line { display: flex; min-width: 57rem; align-items: stretch; }
+.power-node {
+  --signal: #8a9ba0;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  flex: 1;
+  min-width: 4rem;
+  gap: 0.12rem;
+}
+.power-line .power-node:not(:first-child) { margin-left: 0.64rem; }
+.power-line .power-node:not(:first-child)::before {
+  position: absolute;
+  content: '';
+  right: 100%;
+  width: 0.65rem;
+  height: 2px;
+  top: 44%;
+  background: var(--signal);
+}
+.power-panel [data-tone="live"] { --signal: #f67578; }
+.power-panel [data-tone="earth"] { --signal: #65d08b; }
+.power-panel [data-tone="fault"] { --signal: #ffd078; }
+.power-panel [data-tone="off"] { --signal: #8a9ba0; }
+.power-node > span { color: var(--signal); font: bold 1.35rem monospace; }
+.power-node > strong { white-space: nowrap; font-size: 0.76rem; }
+.power-node > small { color: #c8d4d4; font-size: 0.65rem; }
+.power-branches { display: flex; justify-content: space-around; min-width: 57rem; }
+.power-branch { display: flex; gap: 0.3rem; align-items: center; padding-top: 0.7rem; }
+.power-branch > small { border-right: 1px solid #819697; padding-right: 0.4rem; }
+.power-legend { margin-top: 0.8rem; font-size: 0.75rem; }
+.power-legend > span { display: flex; align-items: center; gap: 0.35rem; }
+.power-legend > span::before { content: ''; width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--signal); }
+.power-panel dl { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0.5rem 0; gap: 0.35rem; }
+.power-panel[data-mode="focus"] dl { grid-template-columns: 1fr 1fr; }
+.power-panel dl div { background: #233337; padding: 0.3rem 0.44rem; border-radius: 4px; }
+.power-panel dt { color: #c1d0ce; font-size: 0.68rem; }
+.power-panel dd { margin: 0.12rem 0 0; font-size: 0.77rem; }
+.power-panel .cutaway-caption { color: #f4c77d; }
+.power-exercises { padding: 0; list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.power-exercises li { border: 1px solid #506262; padding: 0.66rem; border-radius: 5px; }
+.power-exercises li strong { display: block; margin-top: 0.3rem; color: #b5c5c2; font-size: 0.74rem; }
+.power-exercises li[data-complete="true"] strong { color: #77dfa2; }
+@media (max-width: 650px) {
+  .power-panel { max-height: 32vh; width: calc(100vw - 24px); }
+  .power-panel.power-overlay { width: min(84rem, calc(100vw - 2rem)); }
+  .power-panel dl, .power-exercises { grid-template-columns: 1fr 1fr; }
+  .power-panel header > div { flex-wrap: wrap; }
+}

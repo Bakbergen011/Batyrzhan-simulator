@@ -17,6 +17,7 @@ import { setupLighting, SceneLighting } from '../scene/Lighting';
 import { OilfieldEnvironment } from '../environment/OilfieldEnvironment';
 import { BeamPumpingUnit } from '../equipment/BeamPumpingUnit';
 import { ElectricalCabinet } from '../equipment/ElectricalCabinet';
+import { PowerYard } from '../equipment/PowerYard';
 import { CharacterController } from '../character/CharacterController';
 import { CameraController } from '../camera/CameraController';
 import { InteractionSystem } from '../interaction/InteractionSystem';
@@ -32,6 +33,8 @@ import { AudioEngine } from '../audio/AudioEngine';
 import { Localization } from '../i18n/Localization';
 import { PerformanceMonitor } from '../ui/PerformanceMonitor';
 import { UIManager } from '../ui/UIManager';
+import { PowerPanel } from '../ui/PowerPanel';
+import type { NetworkAction, PrimaryPreset, Section, SwitchId } from '../simulation/PowerNetwork';
 
 export class Engine {
   private canvas: HTMLCanvasElement;
@@ -43,6 +46,7 @@ export class Engine {
   private environment: OilfieldEnvironment;
   private pumpjack: BeamPumpingUnit;
   private cabinet: ElectricalCabinet;
+  private yard: PowerYard;
   private character: CharacterController;
   private cameraCtrl: CameraController;
   private interaction: InteractionSystem;
@@ -59,6 +63,9 @@ export class Engine {
   private perfMon = new PerformanceMonitor();
   private presentation: PresentationMode;
   private ui: UIManager;
+  private powerPanel: PowerPanel;
+  private powerView: string | null = null;
+  private cutaways = new Set<Section>();
 
   private preset: GraphicsPreset;
   private colliders: ColliderBox[] = [];
@@ -72,11 +79,12 @@ export class Engine {
   private beforeSpecSnapshot: MotorNameplateSpec = { ...DEFAULT_BEFORE_MOTOR_SPEC };
   private afterSpecSnapshot: MotorNameplateSpec = { ...DEFAULT_AFTER_MOTOR_SPEC };
 
-  private clock = new THREE.Clock();
   private elapsedSec = 0;
   private lastHudRender = 0;
   private rafId = 0;
   private prevCameraModeBeforeInspect: CameraMode = 'third_person';
+  private adaptiveScale = 1;
+  private lastAdaptiveCheck = 0;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
@@ -89,7 +97,7 @@ export class Engine {
       powerPreference: 'high-performance',
     });
     this.renderer.shadowMap.enabled = gfx.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.applyGraphicsPreset(this.preset, false);
@@ -105,6 +113,8 @@ export class Engine {
       gfx.distantPumpjackCount
     );
     this.scene.add(this.environment.group);
+    this.yard = new PowerYard(this.textures, this.elecSim.network);
+    this.scene.add(this.yard.group);
 
     this.pumpjack = new BeamPumpingUnit(this.textures);
     this.scene.add(this.pumpjack.group);
@@ -120,6 +130,7 @@ export class Engine {
 
     this.colliders = [
       ...this.environment.getColliders(),
+      ...this.yard.colliders,
       ...this.pumpjack.getColliders(),
       ...this.cabinet.getColliders(),
     ];
@@ -129,6 +140,7 @@ export class Engine {
     this.presentation = new PresentationMode(
       (act) => this.handlePresentationAction(act),
       () => {
+        this.cabinet.setCutaway(false);
         this.cameraCtrl.setMode('third_person');
         this.character.model.setFirstPersonVisibility(false);
         this.renderHudNow();
@@ -194,23 +206,10 @@ export class Engine {
         onToggleCabinetDoor: () => this.toggleCabinetDoor(),
         onExitCabinetInspect: () => this.exitCabinetInspect(),
         onCommandStart: () => this.handleCommandStart(),
-        onCommandStop: () => {
-          this.audio.playContactorClack();
-          this.elecSim.commandStop();
-          this.renderHudNow();
-        },
-        onToggleEstop: () => {
-          const active = this.elecSim.getState().activeFault === 'emergency_stop_active';
-          this.elecSim.setEmergencyStop(!active);
-          this.audio.playContactorClack();
-          this.renderHudNow();
-        },
+        onCommandStop: () => this.applyPowerAction('stop'),
+        onToggleEstop: () => this.applyPowerAction(this.elecSim.network.emergencyStop ? 'release' : 'estop'),
         onToggleBreaker: () => this.handleToggleBreaker(),
-        onResetProtection: () => {
-          this.elecSim.resetProtectionTrip();
-          this.audio.playBeep();
-          this.renderHudNow();
-        },
+        onResetProtection: () => this.applyPowerAction('reset'),
         onSetVfdFreq: (hz) => this.elecSim.setVfdTargetFrequency(hz),
         onSelectTool: (tool) => {
           this.audio.playBeep();
@@ -245,6 +244,7 @@ export class Engine {
             this.audio.playWarning();
             this.ui.showToast(this.i18n.t(res.warningKey), 'warn');
           } else {
+            this.elecSim.network.lockedOut = next;
             this.audio.playContactorClack();
           }
           this.renderHudNow();
@@ -284,9 +284,24 @@ export class Engine {
           this.comparisonOpened = true;
           this.refreshActiveModal();
         },
+        onOpenPower: () => {
+          if (this.powerPanel.isDiagram) this.powerPanel.close();
+          else this.powerPanel.open();
+          this.character.clearKeys();
+          this.renderHudNow();
+        },
       },
       this.preset
     );
+    this.powerPanel = new PowerPanel(this.elecSim.network, uiRoot, {
+      focus: id => this.focusElectrical(id),
+      exit: () => this.exitCabinetInspect(),
+      action: id => this.applyPowerAction(id),
+      door: section => this.togglePowerDoor(section),
+      cutaway: section => this.toggleCutaway(section),
+      voltage: kv => this.changePrimaryVoltage(kv),
+      overlay: () => { this.yard.visualize = !this.yard.visualize; this.renderHudNow(); },
+    });
 
     this.bindEvents();
     this.startLoop();
@@ -305,6 +320,12 @@ export class Engine {
           this.presentation.stop();
           return;
         }
+        if (this.powerPanel.isDiagram) {
+          this.powerPanel.close();
+          if (this.powerView) this.powerPanel.select(this.powerView);
+          this.renderHudNow();
+          return;
+        }
         if (this.cameraCtrl.getMode() === 'cabinet_inspect') {
           this.exitCabinetInspect();
           return;
@@ -315,7 +336,7 @@ export class Engine {
         return;
       }
 
-      if (this.ui.getActiveModal() !== 'none' || this.presentation.isActive()) return;
+      if (this.ui.getActiveModal() !== 'none' || this.presentation.isActive() || this.powerPanel.isDiagram) return;
 
       this.character.setKey(e.code, true);
 
@@ -339,7 +360,9 @@ export class Engine {
     this.canvas.addEventListener('pointerdown', (e) => {
       this.audio.resumeOnGesture();
       if (this.cameraCtrl.getMode() === 'cabinet_inspect') {
-        this.handleCabinetClick(e.clientX, e.clientY);
+        if (this.powerPanel.isDiagram || this.ui.getActiveModal() !== 'none') return;
+        if (this.isCabinetView()) this.handleCabinetClick(e.clientX, e.clientY);
+        else this.handleYardClick(e.clientX, e.clientY);
         return;
       }
       this.cameraCtrl.handlePointerDown(e.clientX, e.clientY);
@@ -347,7 +370,7 @@ export class Engine {
 
     window.addEventListener('pointermove', (e) => {
       if (this.cameraCtrl.getMode() === 'cabinet_inspect') {
-        this.handleCabinetHover(e.clientX, e.clientY);
+        if (this.isCabinetView()) this.handleCabinetHover(e.clientX, e.clientY);
         return;
       }
       this.cameraCtrl.handlePointerMove(
@@ -398,15 +421,11 @@ export class Engine {
       this.ui.showToast(this.i18n.t('safety.ppe') + ' & ' + this.i18n.t('safety.permit') + ' — OK', 'success');
     } else if (target.category === 'motor') {
       this.interactedTargets.add('motor_inspected');
-      this.ui.showToast(
-        `${this.i18n.t('target.motor.title')}: ${this.elecSim.getState().motorTemperatureC.toFixed(1)} °C`,
-        'success'
-      );
+      this.focusElectrical('motor');
     } else if (target.category === 'transformer') {
-      this.ui.showToast(
-        `${this.i18n.t('target.transformer.title')}: 10 / 0.4 kV — ${this.elecSim.getState().transformerSecondaryV.toFixed(0)} V`,
-        'success'
-      );
+      this.focusElectrical('ktp');
+    } else if (target.category === 'power_yard') {
+      this.focusElectrical(target.id);
     } else if (target.category === 'grounding') {
       this.ui.showToast(
         `${this.i18n.t('target.grounding.title')}: ${this.elecSim.getState().groundingResistanceOhm.toFixed(1)} Ω`,
@@ -426,18 +445,52 @@ export class Engine {
   }
 
   private enterCabinetInspect(): void {
-    this.prevCameraModeBeforeInspect =
-      this.cameraCtrl.getMode() === 'first_person' ? 'first_person' : 'third_person';
-    this.cabinet.setOpen(true);
-    this.cabinetEverInspected = true;
-    const target = this.cabinet.getInspectCameraTarget();
+    this.focusElectrical('mcc');
+  }
+
+  private isCabinetView(): boolean {
+    return ['mcc', 'qf3', 'control', 'contactor', 'overload', 'terminal'].includes(this.powerView ?? '');
+  }
+
+  private focusElectrical(id: string): void {
+    if (this.presentation.isActive()) return;
+    if (this.cameraCtrl.getMode() !== 'cabinet_inspect') {
+      this.prevCameraModeBeforeInspect = this.cameraCtrl.getMode() === 'first_person' ? 'first_person' : 'third_person';
+    }
+    this.powerView = id;
+    if (id === 'ktp') {
+      this.yard.cutaways.clear();
+      this.cutaways = new Set(this.cabinet.getCutaway() ? ['mcc'] : []);
+    }
+    const cabinetView = this.isCabinetView();
+    if (cabinetView) {
+      this.cabinetEverInspected = true;
+      const showInside = id !== 'mcc' && !this.elecSim.network.doors.mcc;
+      this.cabinet.setCutaway(showInside);
+      if (showInside) this.cutaways.add('mcc');
+      else this.cutaways.delete('mcc');
+    }
+    const section = ['fuses', 'cable'].includes(id) ? 'hv'
+      : ['bus', 'qf1', 'qf2', 'meter', 'neutral'].includes(id) || id.startsWith('aux') ? 'lv' : null;
+    if (section && !this.elecSim.network.doors[section]) {
+      this.cutaways.add(section);
+      this.yard.cutaways.add(section);
+    }
+    const target = cabinetView ? this.cabinet.getInspectCameraTarget() : this.yard.view(id);
     this.cameraCtrl.setInspectTarget(target.eye, target.lookAt);
+    this.character.clearKeys();
     this.character.model.setFirstPersonVisibility(false);
     this.character.setInspecting(true);
+    this.powerPanel.select(id);
     this.renderHudNow();
   }
 
   private exitCabinetInspect(): void {
+    this.powerView = null;
+    this.powerPanel.close();
+    this.cutaways.clear();
+    this.yard.cutaways.clear();
+    this.cabinet.setCutaway(false);
     this.cabinet.setHighlightedComponent(null);
     this.character.setInspecting(false);
     this.cameraCtrl.setMode(this.prevCameraModeBeforeInspect);
@@ -446,10 +499,90 @@ export class Engine {
   }
 
   private toggleCabinetDoor(): void {
-    this.cabinet.setOpen(!this.cabinet.getIsOpen());
-    this.cabinetEverInspected = true;
+    this.togglePowerDoor('mcc');
+  }
+
+  private toggleCutaway(section: Section): void {
+    const enabled = !this.cutaways.has(section);
+    if (enabled) this.cutaways.add(section);
+    else this.cutaways.delete(section);
+    if (section === 'mcc') {
+      this.cabinet.setCutaway(enabled);
+      const target = this.cabinet.getInspectCameraTarget();
+      this.cameraCtrl.setInspectTarget(target.eye, target.lookAt);
+    } else if (enabled) this.yard.cutaways.add(section);
+    else this.yard.cutaways.delete(section);
+    this.renderHudNow();
+  }
+
+  private togglePowerDoor(section: Section): void {
+    const n = this.elecSim.network;
+    const opening = !n.doors[section];
+    const safe = section === 'mcc' && opening
+      ? this.safetySys.canPerformMaintenanceRepair(Boolean(n.voltage.feeder)) : { allowed: true, warningKey: undefined };
+    const stopped = this.elecSim.getState().motorSpeedRpm === 0;
+    const blocked = n.setDoor(section, opening, safe.allowed && stopped);
+    if (blocked) {
+      this.reportPowerBlock(safe.warningKey ?? `power.warning.${blocked}`);
+      return;
+    }
+    if (this.cutaways.has(section)) this.toggleCutaway(section);
+    if (section === 'mcc') {
+      this.cabinet.setOpen(n.doors.mcc);
+      const target = this.cabinet.getInspectCameraTarget();
+      this.cameraCtrl.setInspectTarget(target.eye, target.lookAt);
+    }
     this.audio.playContactorClack();
     this.renderHudNow();
+  }
+
+  private reportPowerBlock(key: string): void {
+    this.audio.playWarning();
+    this.ui.showToast(this.i18n.t(key), 'warn');
+    if (key.startsWith('power.')) this.powerPanel.block(key);
+    this.renderHudNow();
+  }
+
+  private changePrimaryVoltage(kv: PrimaryPreset): void {
+    const blocked = this.elecSim.network.setPrimary(kv);
+    if (blocked) {
+      const select = document.getElementById('power-voltage') as HTMLSelectElement;
+      if (select) select.value = String(this.elecSim.network.primaryKv);
+      this.reportPowerBlock(`power.warning.${blocked}`);
+    } else this.renderHudNow();
+  }
+
+  private applyPowerAction(id: NetworkAction, physical = false): void {
+    const n = this.elecSim.network;
+    const old = { running: n.contactor, vBus: n.voltage.bus, vFeeder: n.voltage.feeder };
+    const safety = id === 'start' ? this.safetySys.canRestartEquipment() : { allowed: true, warningKey: undefined };
+    if (!safety.allowed && safety.warningKey) {
+      this.reportPowerBlock(safety.warningKey);
+      return;
+    }
+    const blocked = this.elecSim.networkAction(id);
+    if (blocked) { this.reportPowerBlock(blocked); return; }
+    if (id === 'qf1') this.safetySys.setMainBreakerIsolated(n.position.qf1 === 'OFF');
+    this.audio.playContactorClack();
+    this.powerPanel.acted(id, old, physical);
+    this.renderHudNow();
+  }
+
+  private handleYardClick(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = (clientX - rect.left) / rect.width * 2 - 1;
+    const y = 1 - (clientY - rect.top) / rect.height * 2;
+    const hit = this.interaction.raycastCabinetComponent(x, y, this.cameraCtrl.camera, this.yard.pickables);
+    if (!hit) return;
+    if (hit.startsWith('door:')) {
+      const section = hit.slice(5) as Section;
+      this.powerPanel.select(section);
+      this.togglePowerDoor(section);
+      return;
+    }
+    this.powerPanel.select(hit);
+    if (hit === 'ground' || Object.hasOwn(this.elecSim.network.position, hit)) this.applyPowerAction(hit as NetworkAction, true);
+    else this.renderHudNow();
   }
 
   private handleCabinetHover(clientX: number, clientY: number): void {
@@ -481,48 +614,28 @@ export class Engine {
     this.ui.setSelectedCabinetComponent(hitId);
     this.audio.playBeep();
 
-    if (hitId === 'btn_start') this.handleCommandStart();
-    else if (hitId === 'btn_stop') {
-      this.audio.playContactorClack();
-      this.elecSim.commandStop();
-    } else if (hitId === 'btn_estop') {
-      const active = this.elecSim.getState().activeFault === 'emergency_stop_active';
-      this.elecSim.setEmergencyStop(!active);
-      this.audio.playContactorClack();
-    } else if (hitId === 'qf1_breaker') {
-      this.handleToggleBreaker();
+    this.cabinet.press(hitId, this.elapsedSec);
+    if (hitId === 'btn_start') this.applyPowerAction('start', true);
+    else if (hitId === 'btn_stop') this.applyPowerAction('stop', true);
+    else if (hitId === 'btn_estop') this.applyPowerAction(this.elecSim.network.emergencyStop ? 'release' : 'estop', true);
+    else if (hitId === 'btn_reset') this.applyPowerAction('reset', true);
+    else {
+      const ids: Record<string, string> = {
+        qf1_breaker: 'qf3', control_breaker: 'control', km1_contactor: 'contactor',
+        kk1_overload: 'overload', empr_relay: 'overload', vfd_drive: 'contactor', pe_ground_bar: 'pe', x1_terminals: 'terminal',
+      };
+      if (ids[hitId]) this.powerPanel.select(ids[hitId]);
+      if (hitId === 'qf1_breaker' || hitId === 'control_breaker') this.applyPowerAction(ids[hitId] as SwitchId, true);
     }
     this.renderHudNow();
   }
 
   private handleCommandStart(): void {
-    const safetyRes = this.safetySys.canRestartEquipment();
-    if (!safetyRes.allowed && safetyRes.warningKey) {
-      this.audio.playWarning();
-      this.ui.showToast(this.i18n.t(safetyRes.warningKey), 'warn');
-      return;
-    }
-    const res = this.elecSim.commandStart();
-    if (!res.accepted && res.reasonKey) {
-      this.audio.playWarning();
-      this.ui.showToast(this.i18n.t(res.reasonKey), 'warn');
-    } else {
-      this.audio.playContactorClack();
-    }
-    this.renderHudNow();
+    this.applyPowerAction('start');
   }
 
   private handleToggleBreaker(): void {
-    const current = this.elecSim.getState().mainBreakerClosed;
-    if (!current && this.safetySys.getState().lotoLockApplied) {
-      this.audio.playWarning();
-      this.ui.showToast(this.i18n.t('safety.warn.remove_loto_before_start'), 'warn');
-      return;
-    }
-    this.elecSim.setMainBreaker(!current);
-    this.safetySys.setMainBreakerIsolated(current); // if it was closed, now isolated
-    this.audio.playContactorClack();
-    this.renderHudNow();
+    this.applyPowerAction('qf1');
   }
 
   private injectFault(fault: FaultType): void {
@@ -538,7 +651,7 @@ export class Engine {
     const active = this.elecSim.getState().activeFault;
     if (active === 'none') return;
     const scenario = this.faultSys.getScenario(active);
-    const isEnergized = this.elecSim.getState().mainBreakerClosed;
+    const isEnergized = Boolean(this.elecSim.network.voltage.feeder);
 
     if (scenario?.requiresLockoutToRepair) {
       const check = this.safetySys.canPerformMaintenanceRepair(isEnergized);
@@ -551,7 +664,7 @@ export class Engine {
 
     this.mechSim.setExcessiveLoad(false);
     this.elecSim.injectFault('none');
-    this.elecSim.resetProtectionTrip();
+    if (!this.elecSim.network.doors.mcc) this.elecSim.resetProtectionTrip();
     this.faultSys.markDiagnosed(active);
     this.faultSys.markResolved(active);
     this.audio.playBeep();
@@ -570,6 +683,8 @@ export class Engine {
 
   private startPresentation(): void {
     this.audio.resumeOnGesture();
+    if (this.powerView) this.exitCabinetInspect();
+    else this.powerPanel.close();
     this.ui.setModal('none');
     this.character.model.setFirstPersonVisibility(false);
     this.cameraCtrl.setMode('presentation');
@@ -582,15 +697,14 @@ export class Engine {
       case 'reset_before':
         this.switchModernization('before');
         this.elecSim.injectFault('none');
-        this.elecSim.setMainBreaker(true);
         this.elecSim.commandStop();
-        this.cabinet.setOpen(false);
+        this.cabinet.setCutaway(false);
         break;
       case 'inspect_pump':
-        this.cabinet.setOpen(false);
+        this.cabinet.setCutaway(false);
         break;
       case 'open_cabinet':
-        this.cabinet.setOpen(true);
+        this.cabinet.setCutaway(true);
         break;
       case 'dol_start':
         this.switchModernization('before');
@@ -603,22 +717,25 @@ export class Engine {
         break;
       case 'switch_after_vfd':
         this.elecSim.injectFault('none');
-        this.elecSim.resetProtectionTrip();
+        if (this.elecSim.network.motorProtection && !this.elecSim.resetProtectionTrip()) {
+          this.elecSim.networkAction('qf3', 'ON');
+        }
         this.switchModernization('after');
-        this.cabinet.setOpen(true);
+        this.cabinet.setCutaway(true);
         this.elecSim.commandStart();
         break;
       case 'open_comparison':
-        this.cabinet.setOpen(false);
+        this.cabinet.setCutaway(false);
         break;
     }
   }
 
   private applyGraphicsPreset(preset: GraphicsPreset, rebuildEnv: boolean): void {
+    if (this.preset !== preset) this.adaptiveScale = 1;
     this.preset = preset;
     this.ui?.setGraphicsPresetState(preset);
     const gfx = GRAPHICS_PRESETS[preset];
-    const pr = Math.min(window.devicePixelRatio || 1, gfx.pixelRatioMax) * gfx.renderScale;
+    const pr = Math.min(window.devicePixelRatio || 1, gfx.pixelRatioMax) * gfx.renderScale * this.adaptiveScale;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.lighting?.updateShadowResolution(gfx.shadowMapSize, gfx.shadowsEnabled);
@@ -638,14 +755,18 @@ export class Engine {
   }
 
   private startLoop(): void {
-    const tick = () => {
+    let previousFrame = performance.now();
+    const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, this.clock.getDelta());
+      const frameDt = (now - previousFrame) / 1000;
+      previousFrame = now;
+      const dt = Math.min(0.05, frameDt);
       this.elapsedSec += dt;
 
       const modalOpen = this.ui.getActiveModal() !== 'none';
       const canMove =
         !modalOpen &&
+        !this.powerPanel.isDiagram &&
         !this.presentation.isActive() &&
         this.cameraCtrl.getMode() !== 'cabinet_inspect';
 
@@ -675,10 +796,11 @@ export class Engine {
 
       // 3. Update 3D Equipment & Environment
       this.pumpjack.update(this.mechSim, elecState.motorTemperatureC);
-      this.cabinet.update(dt, elecState, this.safetySys.getState(), this.elapsedSec);
+      this.cabinet.update(dt, elecState, this.elapsedSec, this.elecSim.network);
+      this.yard.update(dt, this.elapsedSec, this.elecSim.network, elecState, this.i18n.getLanguage() === 'ru');
       this.environment.update(
         this.elapsedSec,
-        elecState.pipelineHeatActive,
+        elecState.pipelineHeatActive && Boolean(this.elecSim.network.voltage.aux1),
         elecState.activeFault === 'pipeline_heating_fault'
       );
 
@@ -692,7 +814,7 @@ export class Engine {
         mechanical: this.mechSim.getState(),
         safety: this.safetySys.getState(),
         mode: this.elecSim.getMode(),
-        cabinetOpen: this.cabinet.getIsOpen(),
+        cabinetOpen: this.cabinet.getIsOpen() || this.cabinet.getCutaway(),
         cabinetInspected: this.cabinetEverInspected,
         inspectedComponentsCount: this.inspectedComponents.size,
         activeTool: this.diagTools.getActiveTool(),
@@ -712,14 +834,23 @@ export class Engine {
       this.renderer.render(this.scene, this.cameraCtrl.camera);
 
       // 7. Throttled HUD & Perf updates (~8 Hz)
-      const perf = this.perfMon.update(dt, this.renderer);
+      const perf = this.perfMon.update(Math.min(frameDt, 0.5), this.renderer);
       this.ui.updatePerfMetrics(perf);
+      if (this.elapsedSec - this.lastAdaptiveCheck > 2.2 && this.preset !== 'high') {
+        this.lastAdaptiveCheck = this.elapsedSec;
+        const scale = perf.fps < 29 ? Math.max(0.72, this.adaptiveScale - 0.10)
+          : perf.fps > 53 ? Math.min(1, this.adaptiveScale + 0.05) : this.adaptiveScale;
+        if (scale !== this.adaptiveScale) {
+          this.adaptiveScale = scale;
+          this.applyGraphicsPreset(this.preset, false);
+        }
+      }
       if (this.elapsedSec - this.lastHudRender > 0.12) {
         this.lastHudRender = this.elapsedSec;
         this.renderHudNow();
       }
     };
-    tick();
+    this.rafId = requestAnimationFrame(tick);
   }
 
   private renderHudNow(): void {
@@ -730,7 +861,7 @@ export class Engine {
       mech,
       safety: this.safetySys.getState(),
       mode: this.elecSim.getMode(),
-      cameraMode: this.cameraCtrl.getMode(),
+      cameraMode: this.powerView && !this.isCabinetView() ? 'third_person' : this.cameraCtrl.getMode(),
       cabinetOpen: this.cabinet.getIsOpen(),
       activeTool: this.diagTools.getActiveTool(),
       readings: this.diagTools.getReadings(elec, mech),
@@ -744,6 +875,8 @@ export class Engine {
       presProgress: this.presentation.isActive() ? this.presentation.getProgressRatio() : 0,
       presPaused: this.presentation.isPaused(),
     });
+    this.powerPanel.update(elec, this.i18n.getLanguage(),
+      this.ui.getActiveModal() === 'none' && !this.presentation.isActive(), this.yard.visualize, this.cutaways);
   }
 
   dispose(): void {
